@@ -1,0 +1,45 @@
+[hidden] { display:none !important }
+body { max-width: 1020px }
+.brand { color:var(--primary) }
+.tight { gap:7px }
+.btn { transition:none }
+.card { gap:14px }
+#status { padding:4px 11px; font-weight:600 }
+#status.green::before { content:""; height:7px; width:7px; border-radius:50%; background:currentColor; margin-right:3px }
+#volume { background:var(--field) }
+#progress { font-variant-numeric:tabular-nums }
+#notes p { display:grid; grid-template-columns:2.3em 1fr; gap:8px; font-size:13px; line-height:1.65 }
+#notes p:not(.hint) { color:var(--soft) }
+#notes p:not(.hint) b { color:var(--text) }
+#notes .hint { padding:9px 12px }
+.problem { color:var(--red) }
+#result { font-size:13px }
+#result:not(.problem) { color:var(--green) }
+#empty { padding:20px 15px; text-align:center; border:1px dashed var(--border-strong); background:transparent; color:var(--soft) }
+#empty p { margin-top:6px; font-size:12.5px; color:var(--muted) }
+#session { flex:1 1 215px; max-width:100%; min-width:0 }
+#metrics { grid-template-columns:repeat(4,minmax(0,1fr)); gap:9px }
+.metric strong { font-size:20px }
+.metric small { margin-bottom:6px }
+#type { width:auto; flex:0 1 auto }
+#filter { flex:1 1 180px; min-width:0 }
+#rows { list-style:none; padding:0; margin:0 }
+#rows li { display:grid; grid-template-columns:70px minmax(88px,16%) 1fr; gap:10px; align-items:baseline;
+  border-top:1px solid var(--line); padding:11px 0; font-size:13px }
+#rows .badge { width:fit-content; white-space:normal; max-width:100%; overflow-wrap:anywhere }
+#rows pre { font-size:12px; color:var(--soft); white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto }
+#rows summary { cursor:pointer }
+#rows li > :last-child { min-width:0; word-break:break-word }
+#rows .muted { font-variant-numeric:tabular-nums }
+#rows .problem { font-weight:550 }
+#more { align-self:center }
+@media (max-width:640px) {
+  .card { padding:14px }
+  .btn { min-height:41px }
+  .actions .btn { flex:1 1 auto; padding:7px 10px }
+  #metrics { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .metric { padding:10px }
+  #rows li { grid-template-columns:auto 1fr; gap:5px 10px }
+  #rows li > :last-child { grid-column:1/-1 }
+  #filter { flex-basis:130px }
+}

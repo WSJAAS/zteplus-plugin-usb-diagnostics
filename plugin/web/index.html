@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>USB 排障</title>
+  <link rel="stylesheet" href="/api/v1/rpkg-sdk/theme.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="/api/v1/rpkg-sdk/bridge.js"></script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<main class="stack">
+  <section class="card stack" aria-labelledby="title">
+    <header class="row between wrap">
+      <div class="row">
+        <svg class="brand" viewBox="0 0 32 32" width="34" height="34" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor"/>
+          <path d="M5 17h5l3-10 5 18 3-11 2 3h4" stroke="var(--on-primary)" stroke-width="2.2" fill="none" stroke-linejoin="round" stroke-linecap="round"/>
+        </svg>
+        <h1 id="title">USB 排障</h1>
+      </div>
+      <span id="status" class="badge" role="status">正在连接</span>
+    </header>
+    <div class="inset stack tight" id="volume">
+      <div class="row between wrap">
+        <strong id="disk">正在检查绑定盘</strong>
+        <span class="muted" id="capacity"></span>
+      </div>
+      <div class="muted" id="progress">测试由你手动开启。</div>
+      <p id="issue" class="problem" role="alert" hidden></p>
+    </div>
+    <div id="notes" class="stack tight">
+      <p><b>说明</b><span>开启即写入系统事件、主程序和插件输出。每 15 秒采样 CPU、内存、网络与 DNS 错误统计，不采集 DNS 查询明细。</span></p>
+      <p id="note"><b>注意</b><span>关闭页面仍会记录，1 小时后自动停止。复现后请停止并读取日志。拔盘前先在「USB 存储」安全弹出，再到原厂管理页弹出。</span></p>
+      <p class="hint amber" id="privacy"><b>警告</b><span>USB 日志以明文保存。即使已过滤常见凭据，仍可能含隐私。请限制共享权限，分享前检查整个文件。</span></p>
+    </div>
+    <div class="row wrap actions">
+      <button type="button" class="btn primary" id="toggle" aria-describedby="note privacy issue" disabled>开始测试</button>
+      <button type="button" class="btn" id="read" aria-describedby="privacy" disabled>读取 USB 日志</button>
+      <button type="button" class="btn" id="open">导入 JSON</button>
+      <input type="file" accept=".json,application/json" id="file" hidden>
+    </div>
+    <p id="result" role="status" hidden></p>
+  </section>
+  <section class="card stack" aria-labelledby="analysis">
+    <header class="row between wrap">
+      <h2 id="analysis">日志分析</h2>
+      <span id="origin" class="muted">仅在此浏览器中处理</span>
+    </header>
+    <div id="empty" class="inset">
+      <strong>读取 USB 日志，或导入已有的 JSON 文件</strong>
+      <p>排障记录位于 <code>.zteplus/logs/diagnostics/</code>。仅保留最近 8 段，旧记录会被覆盖。</p>
+    </div>
+    <div id="report" class="stack" hidden>
+      <div class="row wrap">
+        <select id="session" aria-label="选择测试"></select>
+        <button type="button" class="btn" id="save" aria-describedby="privacy scope">导出所选测试</button>
+        <button type="button" class="btn ghost" id="clear" aria-label="清空页面中的日志">清空视图</button>
+      </div>
+      <p class="muted" id="scope"></p>
+      <div class="metrics" id="metrics"></div>
+      <p id="coverage" class="muted"></p>
+      <div class="row wrap filters">
+        <select id="type" aria-label="日志类别">
+          <option value="">全部记录</option>
+          <option value="event">系统事件</option>
+          <option value="host">主程序与启动</option>
+          <option value="plugin">插件输出</option>
+          <option value="sample">采样快照</option>
+        </select>
+        <input type="search" id="filter" aria-label="搜索日志" placeholder="搜索来源、事件或消息">
+        <span class="muted" id="count" role="status"></span>
+      </div>
+      <ol id="rows" aria-label="排障记录"></ol>
+      <button type="button" class="btn" id="more" hidden>显示更多</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "id": "usb-diagnostics",
+  "name": "USB 排障",
+  "version": "1.0.0",
+  "revision": 1,
+  "min_host_version": "2.1.0",
+  "description": "手动采集、分析与导出 USB 排障日志。在线采集需要宿主提供 USB 诊断接口，普通版可导入 JSON 本地分析。",
+  "author": "WSJAAS",
+  "arch": "any",
+  "kind": "page",
+  "web_ui": {
+    "static_dir": "web",
+    "path": "/",
+    "mount": "menu",
+    "title": "USB 排障"
+  }
+}

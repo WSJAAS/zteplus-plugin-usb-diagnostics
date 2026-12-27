@@ -1,0 +1,229 @@
+import { sessions, analyze, exportSession, hasMonitor, maxBytes } from './archive.js'
+import { state, supportsCapture, toggleCapture, readStatus, readArchive } from './host.js'
+
+const el = id => document.getElementById(id)
+const node = (tag, text, cls = '') => {
+  const item = document.createElement(tag)
+  item.textContent = text
+  item.className = cls
+  return item
+}
+const units = (n, scale, label) => Number.isFinite(n) ? +(n / scale).toFixed(1) + label : '—'
+const time = (raw, date = false) => {
+  const d = new Date(raw)
+  if (!Number.isFinite(+d)) return '—'
+  return (date ? d.toLocaleDateString() + ' ' : '') + d.toLocaleTimeString('zh-CN', {hour12:false})
+}
+
+let usb, supported, timer, busy = false, generation = 0
+const request = (url, options) => fetch(url, { ...options, signal: globalThis.AbortSignal?.timeout?.(15000) })
+
+function setMessage(id, text) {
+  el(id).textContent = text
+  el(id).hidden = !text
+}
+
+function drawStatus(problem) {
+  const offline = supported === false
+  const view = usb && state(usb)
+  const test = usb?.test
+  const disk = usb?.active_volume
+  el('status').textContent = problem ? '状态未知' : offline ? '仅本地分析' : view?.label ?? '正在连接'
+  el('status').className = 'badge ' + (problem || view?.warning ? 'amber' : test ? 'green' : offline ? 'muted' : 'blue')
+  el('disk').textContent = offline ? '宿主未提供 USB 排障接口' : disk ?
+    [disk.fs_type, disk.mount_point].filter(Boolean).join(' · ') : 'USB 扩展存储'
+  el('capacity').textContent = disk ? '可用 ' + units(disk.free_bytes, 1024 ** 3, ' GiB') : ''
+  el('progress').textContent = test ? '已采样 ' + test.samples + ' 次 · 最近写入 ' + time(test.last_write) +
+    ' · ' + time(test.until) + ' 自动停止' : offline ? '可以导入已有 JSON，分析和导出不需要采集接口。' :
+    '手动开启，普通归档开关不变。停止后已写入的记录保留。'
+  setMessage('issue', problem || view?.warning || '')
+  el('toggle').textContent = test ? '停止测试' : '开始测试'
+  el('toggle').className = test ? 'btn danger' : 'btn primary'
+  el('toggle').disabled = busy || !view?.canToggle
+  el('read').disabled = busy || !view?.canLoad
+  el('open').disabled = busy
+}
+
+function errorText(err) {
+  if (err.name === 'TimeoutError' || err.name === 'AbortError') return '请求超时，请核对状态后再操作。'
+  if (err instanceof SyntaxError) return 'JSON 格式错误，请检查文件是否完整。'
+  if (err instanceof TypeError) return '无法读取数据，请检查文件或面板连接。'
+  return err.message
+}
+
+async function refresh() {
+  clearTimeout(timer)
+  if (busy || document.hidden || supported === false) return
+  const ticket = ++generation
+  try {
+    if (supported === undefined) supported = await supportsCapture(request)
+    const current = supported && await readStatus(request)
+    if (ticket !== generation) return
+    usb = current
+    drawStatus()
+  } catch (err) {
+    if (ticket !== generation) return
+    usb = undefined
+    drawStatus(errorText(err))
+  } finally {
+    if (ticket === generation && supported !== false && !document.hidden) {
+      timer = setTimeout(refresh, usb ? 2000 : 10000)
+    }
+  }
+}
+
+async function run(action) {
+  if (busy) return
+  busy = true
+  generation++
+  clearTimeout(timer)
+  drawStatus()
+  setMessage('result', '')
+  el('result').className = ''
+  try {
+    setMessage('result', await action())
+  } catch (err) {
+    el('result').className = 'problem'
+    setMessage('result', errorText(err))
+  } finally {
+    busy = false
+    drawStatus()
+    refresh()
+  }
+}
+
+el('toggle').onclick = () => run(async () => {
+  usb = await toggleCapture(usb, request)
+  return usb.test ? '已开始测试，首份记录已写入 USB。' : '已停止测试。点「读取 USB 日志」查看最新记录。'
+})
+el('read').onclick = () => run(async () => {
+  load(await readArchive(usb, request), 'USB')
+  return '已读取当前快照，继续采集后可重新读取。'
+})
+el('open').onclick = () => el('file').click()
+el('file').onchange = () => {
+  const file = el('file').files[0]
+  el('file').value = ''
+  if (!file) return
+  run(async () => {
+    if (file.size > maxBytes) throw new Error('文件超过 16 MiB，请选择单段 JSON。')
+    load(JSON.parse(await file.text()), '本地文件')
+    return '已在浏览器中载入，未上传文件。'
+  })
+}
+document.addEventListener('visibilitychange', refresh)
+refresh()
+
+let groups = [], selected, matches, shown
+const phases = { start:'开始测试', sample:'定时采样', resumed:'恢复写入', stop:'手动停止',
+  expired:'自动停止', eject:'安全弹出', shutdown:'服务退出' }
+
+function stamp(row) {
+  return row.diagnostic?.time || row.event?.wall_time || row.first
+}
+
+function load(data, origin) {
+  const parsed = sessions(data)
+  groups = parsed
+  el('session').replaceChildren(...groups.map((g, index) =>
+    new Option(time(stamp(g.rows[0]), true) + ' · ' + g.id.slice(0, 6) + ' · ' + g.rows.length + ' 条', index)))
+  el('origin').textContent = origin + ' · 共 ' + groups.length + ' 次测试'
+  el('empty').hidden = true
+  el('report').hidden = false
+  choose()
+}
+
+function choose() {
+  selected = groups[el('session').selectedIndex]
+  const a = analyze(selected)
+  el('scope').textContent = '仅导出所选测试的全部记录，含搜索未显示的内容。共 ' + a.samples + ' 个采样点。'
+  const values = [
+    ['CPU 峰值', units(a.cpuPeak, 1, '%')],
+    ['最低可用内存', units(a.memLow, 1024 ** 2, ' MiB')],
+    ['DNS 新增错误', a.dnsErrors ?? '—'],
+    ['网口错误 / 丢包', (a.netErrors ?? '—') + ' / ' + (a.drops ?? '—')],
+  ]
+  el('metrics').replaceChildren(...values.map(([label, value]) => {
+    const item = node('div', '', 'metric')
+    item.append(node('small', label), node('strong', value))
+    return item
+  }))
+  el('coverage').textContent = (a.partial ? '记录缺少开头或计数已重置，结果可能不完整。' : '') +
+    '错误与丢包仅统计相邻样本的可比增量，— 表示数据不足。'
+  el('filter').value = el('type').value = ''
+  filter()
+}
+
+function category(row) {
+  return row.diagnostic ? 'sample' : row.event ? 'event' : row.source.startsWith('host/') ? 'host' : 'plugin'
+}
+
+function filter() {
+  const search = el('filter').value.trim().toLowerCase()
+  const type = el('type').value
+  matches = selected.rows.filter(row => (!type || category(row) === type) &&
+    (!search || JSON.stringify(row).toLowerCase().includes(search)))
+  shown = 0
+  el('rows').replaceChildren()
+  more()
+}
+
+function line(row) {
+  const item = document.createElement('li')
+  const dt = node('time', time(stamp(row)), 'muted')
+  dt.title = time(stamp(row), true)
+  const { diagnostic: s, event, source, message, count } = row
+  if (s) {
+    const info = document.createElement('details')
+    const summary = hasMonitor(s) ? 'CPU ' + units(s.cpu_percent, 1, '%') + ' · 下行 ' +
+      units(s.rx_bps, 1e6, ' Mbps') + ' · 上行 ' + units(s.tx_bps, 1e6, ' Mbps') : '监控数据不足，展开查看原始记录'
+    info.append(node('summary', summary))
+    info.ontoggle = () => {
+      if (info.open && !info.querySelector('pre')) info.append(node('pre', JSON.stringify(s, null, 2)))
+    }
+    item.append(dt, node('span', Object.hasOwn(phases, s.phase) ? phases[s.phase] : '采样', 'badge blue'), info)
+  } else if (event) {
+    const label = event.kind + ' · ' + (event.result || '—')
+    item.append(dt, node('span', '系统事件', 'badge violet'), node('span', label, event.result === 'failed' ? 'problem' : ''))
+  } else {
+    const label = source === 'host/init' ? '启动' : source === 'host/daemon' ? '主程序' : source
+    const content = node('div', '')
+    content.append(node('span', message || '（空行）'))
+    if (count > 1) content.append(node('span', ' × ' + count, 'muted'))
+    item.append(dt, node('span', label, 'badge teal'), content)
+  }
+  return item
+}
+
+function more() {
+  const page = matches.slice(shown, shown + 40)
+  el('rows').append(...page.map(line))
+  shown += page.length
+  el('more').hidden = shown >= matches.length
+  el('count').textContent = shown + ' / ' + matches.length + ' 条'
+}
+
+el('session').onchange = choose
+el('filter').oninput = el('type').onchange = filter
+el('more').onclick = more
+el('save').onclick = () => {
+  const a = document.createElement('a')
+  const url = URL.createObjectURL(new Blob([JSON.stringify(exportSession(selected))], {type:'application/json'}))
+  a.href = url
+  a.download = 'usb-diagnostics-' + selected.id + '.json'
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 5000)
+}
+el('clear').onclick = () => {
+  groups = []
+  selected = matches = undefined
+  el('session').replaceChildren()
+  el('rows').replaceChildren()
+  el('metrics').replaceChildren()
+  el('filter').value = ''
+  el('report').hidden = true
+  el('empty').hidden = false
+  el('origin').textContent = '仅在此浏览器中处理'
+  setMessage('result', '')
+  el('open').focus()
+}
