@@ -41,7 +41,7 @@
         <label class="row"><input id="incident" type="checkbox" class="toggle">重大事件自动记录</label>
         <button type="button" class="btn" id="apply" disabled>保存设置</button>
       </div>
-      <p class="muted">总时长从本次开始计时。重大事件包括严重健康告警、WAN 断线、DNS 持续故障、插件异常退出或隔离、USB 异常断开。</p>
+      <p class="muted">重大事件包括严重健康告警、WAN 断线、DNS 持续故障、插件异常退出或隔离、USB 异常断开。支持事前回看的宿主还会记录主程序更新和实际校时结果。</p>
     </div>
     <div id="notes" class="stack tight">
       <p><b>说明</b><span>记录系统事件、主程序和插件输出，采样 CPU、内存、网络与 DNS 错误统计。不采集 DNS 查询明细。</span></p>
@@ -72,6 +72,8 @@
         <button type="button" class="btn ghost" id="clear" aria-label="清空页面中的日志">清空视图</button>
       </div>
       <p class="muted" id="scope"></p>
+      <p class="hint blue" id="outcomes" hidden></p>
+      <div id="history" class="stack tight" hidden></div>
       <div class="metrics" id="metrics"></div>
       <p id="coverage" class="muted"></p>
       <div class="row wrap filters">

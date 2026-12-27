@@ -50,10 +50,18 @@ const snap = (phase,cpu,n) => ({session:'focus',diagnostic:{phase, time:at, cpu_
 const archive = {format:'zteplus-usb-diagnostics-v1', segments:[[
   {session:'old',source:'demo',message:'other-run',count:1,first:at},snap('start',11,6),
   {session:'focus',event:{wall_time:at,kind:'dns.switch',result:'failed'}},
+  {session:'focus',event:{wall_time:at,kind:'ota.confirm',result:'success'}},
+  {session:'focus',event:{wall_time:at,kind:'clock.adjust',result:'failed'}},
   {session:'focus',source:'host/init',message:'<img src=x onerror=alert(1)>',count:2,first:at},
   {session:'focus',source:'demo',message:'upstream timeout',count:3,first:at},
   snap('stop',78,8)
 ]]}
+archive.segments[0][1].diagnostic.before = Array.from({length:90},(_,i)=>({
+  time:new Date(Date.parse(at)-(90-i)*2000).toISOString(),
+  cpu_percent:i===78 ? 97 : 5+Math.round(11*Math.abs(Math.sin(i/6))),
+  mem_available_bytes:(198-i)*1024**2, plugins_running:2, plugin_memory_mb:5+Math.trunc(i/9),
+  dns_errors_today:i>80 ? 6 : 4, rx_bps:80000,tx_bps:18000,conntrack_entries:200+i,
+}))
 
 async function main(){
   assert(fs.existsSync(path.join(root,'plugin/web/index.html')),'missing plugin page')
@@ -110,6 +118,11 @@ async function main(){
     await text('<img src=x onerror=alert(1)>')
     assert(!await page.locator('img[src=x]').count())
     await text('78%')
+    await page.getByText(/升级已确认.*校时写入失败/).first().waitFor()
+    await page.getByText(/事前回看.*90/).first().click()
+    await text('97%')
+    assert.equal(await page.locator('#history tbody tr').count(),90)
+    await screen('history')
     await page.getByRole('searchbox').fill('timeout')
     await text('1 / 1 条')
     assert.equal(await page.getByText('dns.switch · failed').count(),0)
@@ -119,10 +132,13 @@ async function main(){
     await page.getByLabel('日志类别').selectOption('')
     await page.getByLabel('选择测试').selectOption('1')
     await text('other-run')
+    assert.equal(await page.locator('#history').isVisible(),false)
+    assert.equal(await page.locator('#outcomes').isVisible(),false)
     await page.getByLabel('选择测试').selectOption('0')
     await screen('analysis')
     await page.setViewportSize({width:320,height:700})
     await page.emulateMedia({colorScheme:'dark'})
+    await page.getByText(/事前回看.*90/).first().click()
     await screen('small')
     const [download] = await Promise.all([page.waitForEvent('download'), button('导出所选测试').click()])
     const exported = JSON.parse(fs.readFileSync(await download.path(),'utf8'))

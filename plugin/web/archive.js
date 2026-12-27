@@ -7,7 +7,11 @@ function requireValid(ok) {
 
 function validRecord(row) {
   if (typeof row?.session !== 'string' || !/^[\w-]{1,64}$/.test(row.session)) return false
-  if (row.diagnostic) return typeof row.diagnostic.phase === 'string' && typeof row.diagnostic.time === 'string'
+  if (row.diagnostic) {
+    const {phase, time, before} = row.diagnostic
+    return typeof phase === 'string' && typeof time === 'string' &&
+      (before == null || (Array.isArray(before) && before.length <= 90 && before.every(p => typeof p?.time === 'string')))
+  }
   if (row.event) return typeof row.event.kind === 'string'
   return typeof row.source === 'string' && (row.message == null || typeof row.message === 'string')
     && Number.isSafeInteger(row.count) && row.count > 0
@@ -53,7 +57,7 @@ export function hasMonitor(sample) {
 // These are cumulative counters, not counts per sample. Never attribute an
 // earlier test's errors or a daily reset to the currently selected test.
 export function analyze(group) {
-  const out = { samples: 0, cpuPeak: null, memLow: null, dnsErrors: null, netErrors: null, drops: null, partial: false }
+  const out = { samples: 0, cpuPeak: null, memLow: null, dnsErrors: null, netErrors: null, drops: null, partial: false, history: [] }
   function add(key, before, after) {
     if (!usable(before) || !usable(after)) return
     if (after < before) {
@@ -65,6 +69,7 @@ export function analyze(group) {
   let last
   for (const { diagnostic: s } of group.rows) {
     if (!s) continue
+    if (Array.isArray(s.before) && s.before.length) out.history.push(s)
     if (!last && s.phase !== 'start') out.partial = true
     out.samples++
     if (hasMonitor(s)) {
@@ -86,4 +91,30 @@ export function analyze(group) {
     last = s
   }
   return out
+}
+
+const outcomes = {
+  'ota.apply': { pending:'正在应用更新', success:'更新已应用，待确认', failed:'更新应用失败' },
+  'ota.confirm': { pending:'等待升级确认', success:'升级已确认', failed:'升级确认失败' },
+  'ota.rollback': { pending:'正在回退', success:'已回退', failed:'回退失败' },
+  'clock.adjust': { success:'校时写入成功', failed:'校时写入失败', partial:'校时部分成功' },
+  'clock.step': { success:'检测到系统时间跳变' },
+}
+
+export function operationLabel({kind, result}) {
+  if (!Object.hasOwn(outcomes, kind) || !Object.hasOwn(outcomes[kind], result)) return ''
+  return outcomes[kind][result]
+}
+
+// File order is authoritative even if a clock adjustment moved time backwards.
+export function summarizeOperations(group) {
+  let update, clock
+  for (const {event} of group.rows) {
+    if (!event) continue
+    const label = operationLabel(event)
+    if (!label) continue
+    if (event.kind.startsWith('ota.')) update = label
+    else clock = label
+  }
+  return [update, clock].filter(Boolean)
 }

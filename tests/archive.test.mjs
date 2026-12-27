@@ -56,3 +56,46 @@ test('uninitialized monitor does not create a false 0 MiB minimum, valid zero CP
   assert.equal(report.cpuPeak, 0)
   assert.equal(report.memLow, 1024)
 })
+
+test('history is grouped per incident and never changes live sample counts, counters or export', async () => {
+  const {analyze} = await import('../plugin/web/archive.js')
+  const before = [
+    {time:'2026-01-02T03:04:01Z', cpu_percent:98, mem_available_bytes:1024, plugin_memory_mb:9, dns_errors_today:100},
+    {time:'2026-01-02T03:04:03Z', cpu_percent:8, mem_available_bytes:2048, plugin_memory_mb:11, dns_errors_today:101}
+  ]
+  const start = point('one', 'start', {cpu_percent:3, mem_available_bytes:8192, before, causes:[{code:'plugin_exit'}]})
+  const groups = sessions([start,point('old','start')])
+  const summary = analyze(groups[1])
+  assert.equal(summary.samples, 1)
+  assert.equal(summary.cpuPeak, 3)
+  assert.equal(summary.memLow, 8192)
+  assert.equal(summary.dnsErrors, null)
+  assert.deepEqual(summary.history, [start.diagnostic])
+  assert.deepEqual(analyze(groups[0]).history, [])
+  assert.deepEqual(exportSession(groups[1]).segments, [[start]])
+})
+
+test('an update is complete only on confirmation, never on upload, preview or staging', async () => {
+  const { summarizeOperations } = await import('../plugin/web/archive.js')
+  const event = (kind, result) => ({session:'test', event:{kind,result}})
+  const outcome = (...rows) => summarizeOperations(sessions(rows)[0])
+  const apply = event('ota.apply','success')
+  assert.deepEqual(outcome(event('ota.preview','success')), [])
+  assert.deepEqual(outcome(apply), ['更新已应用，待确认'])
+  assert.deepEqual(outcome(apply,event('ota.confirm','success')), ['升级已确认'])
+  assert.deepEqual(outcome(apply,event('ota.confirm','failed')), ['升级确认失败'])
+  assert.deepEqual(outcome(event('ota.confirm','failed'),event('ota.rollback','success')), ['已回退'])
+  assert.deepEqual(outcome(event('ota.rollback','failed')), ['回退失败'])
+  assert.deepEqual(outcome(event('clock.adjust','success')), ['校时写入成功'])
+  assert.deepEqual(outcome(event('clock.adjust','failed')), ['校时写入失败'])
+  assert.deepEqual(outcome(event('clock.step','success')), ['检测到系统时间跳变'])
+  assert.deepEqual(outcome(event('clock.adjust','partial'),event('ota.confirm','success')), ['升级已确认','校时部分成功'])
+})
+
+test('a malformed or oversized lookback cannot expand into an unbounded table', () => {
+  const p = {time:'2026-01-02T03:04:03Z'}
+  for (const before of [{}, [null], [{time:5}], Array(91).fill(p)]) {
+    assert.throws(() => sessions([point('bad', 'start', {before})]), /排障/)
+  }
+  assert.equal(sessions([point('ok','start',{before:Array(90).fill(p)})]).length,1)
+})

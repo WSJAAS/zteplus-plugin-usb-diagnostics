@@ -1,4 +1,4 @@
-import { sessions, analyze, exportSession, hasMonitor, maxBytes } from './archive.js'
+import { sessions, analyze, exportSession, hasMonitor, maxBytes, operationLabel, summarizeOperations } from './archive.js'
 import { state, supportsCapture, toggleCapture, saveSettings, readStatus, readArchive } from './host.js'
 
 const el = id => document.getElementById(id)
@@ -25,7 +25,9 @@ function setMessage(id, text) {
 
 const reasons = { boot:'系统启动', health:'严重健康告警', cpu_high:'CPU 持续过高', memory_low:'可用内存过低',
   plugin_low_space:'插件空间不足', wan_down:'WAN 断线', dns_down:'DNS 监听异常', dns_failed:'DNS 持续失败',
-  plugin_exit:'插件异常退出', plugin_quarantine:'插件被隔离', usb_detached:'USB 异常断开' }
+  plugin_exit:'插件异常退出', plugin_quarantine:'插件被隔离', usb_detached:'USB 异常断开',
+  update_applied:'更新已应用，待确认', update_confirmed:'升级已确认', update_failed:'升级失败',
+  update_rolled_back:'已回退', rollback_failed:'回退失败', clock_set:'系统校时', clock_step:'系统时间跳变' }
 const causeNames = items => Array.isArray(items) ? items.map(e => reasons[e?.code] || '其他事件').join('、') : ''
 
 let formKey
@@ -183,6 +185,9 @@ function load(data, origin) {
 function choose() {
   selected = groups[el('session').selectedIndex]
   const a = analyze(selected)
+  setMessage('outcomes', summarizeOperations(selected).join(' · '))
+  el('history').hidden = !a.history.length
+  el('history').replaceChildren(...a.history.map(historyPanel))
   el('scope').textContent = '仅导出所选测试的全部记录，含搜索未显示的内容。共 ' + a.samples + ' 个采样点。'
   const values = [
     ['CPU 峰值', units(a.cpuPeak, 1, '%')],
@@ -199,6 +204,55 @@ function choose() {
     '错误与丢包仅统计相邻样本的可比增量，— 表示数据不足。'
   el('filter').value = el('type').value = ''
   filter()
+}
+
+function historyPanel(sample) {
+  const panel = node('details', '', 'inset')
+  const points = sample.before
+  const summary = '事前回看 · ' + points.length + ' 个点 · ' + time(points[0]?.time) + ' – ' + time(points.at(-1)?.time)
+  panel.append(node('summary', summary))
+  panel.ontoggle = () => {
+    if (!panel.open || panel.childElementCount > 1) return
+    panel.append(node('p', '每 2 秒一个点，最多回看 3 分钟。插件内存为运行中插件的合计值。', 'muted'))
+    const plots = node('div', '', 'presets')
+    for (const [key,title,scale,suffix] of [['cpu_percent','CPU 峰值',1,'%'],['mem_available_bytes','最低可用内存',1024**2,' MiB']]) {
+      const values = points.map(p => p[key]).filter(Number.isFinite)
+      if (values.length < 2) continue
+      const cpu = key === 'cpu_percent'
+      const peak = cpu ? Math.max(...values) : Math.min(...values)
+      const plot = node('div', title + ' ' + units(peak,scale,suffix))
+      const ns = 'http://www.w3.org/2000/svg'
+      const svg = document.createElementNS(ns,'svg')
+      svg.setAttribute('viewBox','0 0 240 40')
+      svg.setAttribute('aria-hidden','true')
+      const path = document.createElementNS(ns,'polyline')
+      const high = cpu ? 100 : Math.max(...values)
+      const low = cpu ? 0 : Math.min(...values)
+      path.setAttribute('points', values.map((v,i) =>
+        (i*240/(values.length-1)).toFixed(1) + ',' + (37 - 34*(v-low)/Math.max(1,high-low)).toFixed(1)).join(' '))
+      svg.append(path)
+      plot.append(svg)
+      plots.append(plot)
+    }
+    panel.append(plots)
+    const scroll = node('div', '', 'history-table')
+    scroll.tabIndex = 0
+    const table = node('table', '', 'table')
+    const head = table.createTHead().insertRow()
+    for (const label of ['时间','CPU','可用内存','收 / 发 Mbps','连接数','运行插件','插件内存','DNS 当日错误']) head.append(node('th',label))
+    const body = table.createTBody()
+    for (const p of points) {
+      const row = body.insertRow()
+      for (const value of [time(p.time),units(p.cpu_percent,1,'%'),units(p.mem_available_bytes,1024**2,' MiB'),
+        units(p.rx_bps,1e6,'') + ' / ' + units(p.tx_bps,1e6,''),units(p.conntrack_entries,1,''),
+        units(p.plugins_running,1,''),units(p.plugin_memory_mb,1,' MiB'),units(p.dns_errors_today,1,'')]) {
+        row.insertCell().textContent = value
+      }
+    }
+    scroll.append(table)
+    panel.append(scroll)
+  }
+  return panel
 }
 
 function category(row) {
@@ -231,7 +285,7 @@ function line(row) {
     }
     item.append(dt, node('span', Object.hasOwn(phases, s.phase) ? phases[s.phase] : '采样', 'badge blue'), info)
   } else if (event) {
-    const label = event.kind + ' · ' + (event.result || '—')
+    const label = operationLabel(event) || event.kind + ' · ' + (event.result || '—')
     item.append(dt, node('span', '系统事件', 'badge violet'), node('span', label, event.result === 'failed' ? 'problem' : ''))
   } else {
     const label = source === 'host/init' ? '启动' : source === 'host/daemon' ? '主程序' : source
@@ -268,6 +322,8 @@ el('clear').onclick = () => {
   el('session').replaceChildren()
   el('rows').replaceChildren()
   el('metrics').replaceChildren()
+  el('history').replaceChildren()
+  setMessage('outcomes', '')
   el('filter').value = ''
   el('report').hidden = true
   el('empty').hidden = false
