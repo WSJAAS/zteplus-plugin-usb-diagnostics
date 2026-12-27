@@ -99,3 +99,42 @@ test('a malformed or oversized lookback cannot expand into an unbounded table', 
   }
   assert.equal(sessions([point('ok','start',{before:Array(90).fill(p)})]).length,1)
 })
+
+test('selecting one plugin retains its operations, output, error and pre-incident states only', async () => {
+  const { pluginChoices, selectPlugin } = await import('../plugin/web/archive.js')
+  const demo = {id:'demo', name:'社区示例',version:'2.1.0',origin:'market'}
+  const other = {id:'another',name:'旁路工具',version:'2.1.0',origin:'local'}
+  const before = [{time:'2026-01-02T03:04:03Z',cpu_percent:50,plugins:[
+    {...demo, state:'running',rss_bytes:4194304},{...other,state:'running',rss_bytes:1024000}]}]
+  const event = { session:'alpha', plugin:demo, event:{kind:'plugin.update',result:'failed'}, message:'disk full' }
+  const old = log('alpha','legacy output')
+  old.source='demo'
+  const data = {format,segments:[
+    [event,{session:'alpha',plugin:other,source:'another',message:'private-output',count:1},old],
+    [point('alpha','start',{before,plugins:[{...demo,state:'failed',last_error:'service down'},other],network_error:'private-network'}),
+      log('alpha','host-only')]]}
+  const group = sessions(data)[0]
+  assert.deepEqual(pluginChoices(group).map(p=>p.id).sort(),['another','demo'])
+  const result = selectPlugin(group,'demo')
+  assert.deepEqual(result.rows.slice(0,2),[event,old])
+  const snapshot = result.rows[2].diagnostic
+  assert.equal(snapshot.plugins[0].last_error,'service down')
+  assert.equal(snapshot.before[0].plugins[0].rss_bytes,4194304)
+  const exported = exportSession(result)
+  assert.equal(exported.plugin,'demo')
+  assert.doesNotMatch(JSON.stringify(exported), /private-|another|旁路工具|host-only/)
+  assert.equal(sessions(exported)[0].rows.length,3)
+  assert.deepEqual(exportSession(selectPlugin(group,'')), data)
+})
+
+test('inconsistent source tags cannot attach host or other plugin messages to a plugin export', async () => {
+  const {selectPlugin} = await import('../plugin/web/archive.js')
+  const plugin = {id:'demo'}
+  const [group] = sessions([
+    {session:'s', source:'host/daemon', plugin, message:'host-only', count:1},
+    {session:'s', source:'other', plugin, message:'other-only', count:1},
+    {session:'s', event:{kind:'ota.confirm'}, plugin, message:'system-only'},
+    {session:'s', source:'demo', plugin, message:'good', count:1},
+  ])
+  assert.deepEqual(selectPlugin(group,'demo').rows.map(r=>r.message),['good'])
+})

@@ -1,4 +1,5 @@
-import { sessions, analyze, exportSession, hasMonitor, maxBytes, operationLabel, summarizeOperations } from './archive.js'
+import { sessions, analyze, exportSession, hasMonitor, maxBytes, operationLabel, summarizeOperations,
+  pluginChoices, selectPlugin, owner, pluginKey } from './archive.js'
 import { state, supportsCapture, toggleCapture, saveSettings, readStatus, readArchive } from './host.js'
 
 const el = id => document.getElementById(id)
@@ -35,6 +36,7 @@ function changes() {
   if (el('timing').hidden) return
   const draft = { interval_seconds:+el('interval').value, duration_minutes:+el('duration').value,
     on_boot:el('boot').checked, on_incident:el('incident').checked }
+  if (!el('include-row').hidden) draft.include_plugins = el('include').checked
   if (Object.keys(draft).some(k => draft[k] !== usb.test_options[k])) return draft
 }
 
@@ -51,12 +53,14 @@ function drawSettings() {
     el('duration').value = p.duration_minutes
     el('boot').checked = p.on_boot
     el('incident').checked = p.on_incident
+    el('include-row').hidden = el('include-note').hidden = typeof p.include_plugins !== 'boolean'
+    el('include').checked = !!p.include_plugins
     formKey = key
   }
   for (const option of el('duration').options) {
     option.disabled = +option.value * 60 <= (usb.test?.elapsed_seconds || 0)
   }
-  for (const id of ['interval','duration','boot','incident']) el(id).disabled = busy
+  for (const id of ['interval','duration','boot','incident','include']) el(id).disabled = busy
   el('apply').disabled = busy || !changes()
 }
 el('timing').onchange = drawSettings
@@ -179,16 +183,54 @@ function load(data, origin) {
   el('origin').textContent = origin + ' · 共 ' + groups.length + ' 次测试'
   el('empty').hidden = true
   el('report').hidden = false
-  choose()
+  choose(data.plugin)
 }
 
-function choose() {
-  selected = groups[el('session').selectedIndex]
+function choose(preferred) {
+  const all = groups[el('session').selectedIndex]
+  const choices = pluginChoices(all)
+  el('plugin').hidden = !choices.length
+  el('plugin').replaceChildren(new Option('全部插件与系统',''),
+    ...choices.map(p => new Option(pluginName(p),pluginKey(p))))
+  if (choices.length === 1 && pluginKey(choices[0]) === preferred) el('plugin').value = preferred
+  select()
+}
+
+const sources = { market:'社区', script:'脚本', local:'本地' }
+const states = { running:'运行中', stopped:'已停止', starting:'启动中', stopping:'停止中',
+  failed:'失败', waiting_usb:'等待原盘', usb_detached:'已断开', backoff:'等待重试' }
+const actions = { install:'安装', update:'更新', start:'启动', stop:'停止', action:'执行动作',
+  healthcheck:'健康检查', quarantine:'隔离', rollback:'回退', uninstall:'卸载', configure:'配置',
+  usb_detached:'USB 断开', exit:'进程退出' }
+const results = { success:'成功', failed:'失败', pending:'进行中', rolled_back:'已回退' }
+const pluginName = p => [p.name || p.id || '未识别插件', p.name && p.id !== p.name && p.id].filter(Boolean).join(' · ')
+const pluginLabel = p => [pluginName(p),p.version && 'v'+p.version,sources[p.origin]].filter(Boolean).join(' · ')
+const pluginState = p => p.kind === 'page' ? '静态页面' : p.kind === 'runtime' ? '公共组件' : states[p.state] || p.state || '—'
+const memory = p => p.kind === 'page' || p.kind === 'runtime' ? '—' : units(p.rss_bytes,1024**2,' MiB')
+
+function select() {
+  selected = selectPlugin(groups[el('session').selectedIndex],el('plugin').value)
   const a = analyze(selected)
+  const latest = new Map()
+  for (const row of selected.rows) {
+    const plugins = row.diagnostic?.plugins
+    if (Array.isArray(plugins)) for (const p of plugins) if (pluginKey(p)) latest.set(pluginKey(p),p)
+  }
+  el('plugin-status').hidden = !latest.size
+  el('plugin-status').replaceChildren(...[...latest.values()].map(p => {
+    const box = node('div','','inset')
+    const crashes = Number.isFinite(p.crashes) && p.kind !== 'page' && p.kind !== 'runtime' ? ' · 崩溃 '+p.crashes+' 次' : ''
+    box.append(node('strong',pluginLabel(p)),node('div',pluginState(p)+' · '+memory(p)+crashes,'muted'))
+    if (p.last_error) box.append(node('div',p.last_error,'problem'))
+    return box
+  }))
+  el('save').textContent = selected.plugin ? '导出所选插件' : '导出所选测试'
+  el('metrics').hidden = el('coverage').hidden = !!selected.plugin
   setMessage('outcomes', summarizeOperations(selected).join(' · '))
   el('history').hidden = !a.history.length
   el('history').replaceChildren(...a.history.map(historyPanel))
-  el('scope').textContent = '仅导出所选测试的全部记录，含搜索未显示的内容。共 ' + a.samples + ' 个采样点。'
+  el('scope').textContent = (selected.plugin ? '仅导出该插件在本次测试中的记录。' : '导出本次测试的全部记录。') +
+    '搜索和类别筛选只影响显示。共 ' + a.samples + ' 个采样点。'
   const values = [
     ['CPU 峰值', units(a.cpuPeak, 1, '%')],
     ['最低可用内存', units(a.memLow, 1024 ** 2, ' MiB')],
@@ -213,13 +255,17 @@ function historyPanel(sample) {
   panel.append(node('summary', summary))
   panel.ontoggle = () => {
     if (!panel.open || panel.childElementCount > 1) return
-    panel.append(node('p', '每 2 秒一个点，最多回看 3 分钟。插件内存为运行中插件的合计值。', 'muted'))
+    const byPlugin = !!selected.plugin
+    panel.append(node('p', byPlugin ? '仅显示所选插件的事前状态和进程内存。' :
+      '最多回看 3 分钟。插件内存为合计值，上方可选择单个插件查看。', 'muted'))
     const plots = node('div', '', 'presets')
-    for (const [key,title,scale,suffix] of [['cpu_percent','CPU 峰值',1,'%'],['mem_available_bytes','最低可用内存',1024**2,' MiB']]) {
-      const values = points.map(p => p[key]).filter(Number.isFinite)
+    const series = byPlugin ? [['rss_bytes','插件内存峰值',1024**2,' MiB']] :
+      [['cpu_percent','CPU 峰值',1,'%'],['mem_available_bytes','最低可用内存',1024**2,' MiB']]
+    for (const [key,title,scale,suffix] of series) {
+      const values = points.map(p => (byPlugin ? p.plugins[0] : p)[key]).filter(Number.isFinite)
       if (values.length < 2) continue
       const cpu = key === 'cpu_percent'
-      const peak = cpu ? Math.max(...values) : Math.min(...values)
+      const peak = cpu || byPlugin ? Math.max(...values) : Math.min(...values)
       const plot = node('div', title + ' ' + units(peak,scale,suffix))
       const ns = 'http://www.w3.org/2000/svg'
       const svg = document.createElementNS(ns,'svg')
@@ -239,11 +285,14 @@ function historyPanel(sample) {
     scroll.tabIndex = 0
     const table = node('table', '', 'table')
     const head = table.createTHead().insertRow()
-    for (const label of ['时间','CPU','可用内存','收 / 发 Mbps','连接数','运行插件','插件内存','DNS 当日错误']) head.append(node('th',label))
+    const labels = byPlugin ? ['时间','运行状态','插件内存','版本'] : ['时间','CPU','可用内存','收 / 发 Mbps','连接数','运行插件','插件内存','DNS 当日错误']
+    for (const label of labels) head.append(node('th',label))
     const body = table.createTBody()
     for (const p of points) {
       const row = body.insertRow()
-      for (const value of [time(p.time),units(p.cpu_percent,1,'%'),units(p.mem_available_bytes,1024**2,' MiB'),
+      const plug = byPlugin && p.plugins[0]
+      for (const value of plug ? [time(p.time),pluginState(plug),memory(plug),plug.version || '—'] :
+        [time(p.time),units(p.cpu_percent,1,'%'),units(p.mem_available_bytes,1024**2,' MiB'),
         units(p.rx_bps,1e6,'') + ' / ' + units(p.tx_bps,1e6,''),units(p.conntrack_entries,1,''),
         units(p.plugins_running,1,''),units(p.plugin_memory_mb,1,' MiB'),units(p.dns_errors_today,1,'')]) {
         row.insertCell().textContent = value
@@ -256,7 +305,7 @@ function historyPanel(sample) {
 }
 
 function category(row) {
-  return row.diagnostic ? 'sample' : row.event ? 'event' : row.source.startsWith('host/') ? 'host' : 'plugin'
+  return row.diagnostic ? 'sample' : row.event ? row.plugin ? 'operation' : 'event' : row.source.startsWith('host/') ? 'host' : 'plugin'
 }
 
 function filter() {
@@ -276,7 +325,9 @@ function line(row) {
   const { diagnostic: s, event, source, message, count } = row
   if (s) {
     const info = document.createElement('details')
-    const summary = hasMonitor(s) ? 'CPU ' + units(s.cpu_percent, 1, '%') + ' · 下行 ' +
+    const p = selected.plugin && s.plugins[0]
+    const summary = selected.plugin ? (p ? [pluginState(p),memory(p),p.last_error].filter(Boolean).join(' · ') : '事前记录') :
+      hasMonitor(s) ? 'CPU ' + units(s.cpu_percent, 1, '%') + ' · 下行 ' +
       units(s.rx_bps, 1e6, ' Mbps') + ' · 上行 ' + units(s.tx_bps, 1e6, ' Mbps') : '监控数据不足，展开查看原始记录'
     const causes = causeNames(s.causes)
     info.append(node('summary', causes ? causes + ' · ' + summary : summary))
@@ -284,6 +335,17 @@ function line(row) {
       if (info.open && !info.querySelector('pre')) info.append(node('pre', JSON.stringify(s, null, 2)))
     }
     item.append(dt, node('span', Object.hasOwn(phases, s.phase) ? phases[s.phase] : '采样', 'badge blue'), info)
+  } else if (owner(row)) {
+    const plugin = owner(row)
+    const content = node('div','','plugin-content')
+    content.append(node('div',pluginLabel(plugin),'muted'))
+    if (event) {
+      const action = actions[event.kind.split('.')[1]] || event.kind
+      content.append(node('strong',action+' · '+(results[event.result] || event.result || '—'),event.result === 'failed' ? 'problem' : ''))
+    }
+    if (message || !event) content.append(node('span',message || '（空行）'))
+    if (count > 1) content.append(node('span',' × '+count,'muted'))
+    item.append(dt, node('span',event ? '插件操作' : '插件输出','badge teal'),content)
   } else if (event) {
     const label = operationLabel(event) || event.kind + ' · ' + (event.result || '—')
     item.append(dt, node('span', '系统事件', 'badge violet'), node('span', label, event.result === 'failed' ? 'problem' : ''))
@@ -306,13 +368,15 @@ function more() {
 }
 
 el('session').onchange = choose
+el('plugin').onchange = select
 el('filter').oninput = el('type').onchange = filter
 el('more').onclick = more
 el('save').onclick = () => {
   const a = document.createElement('a')
   const url = URL.createObjectURL(new Blob([JSON.stringify(exportSession(selected))], {type:'application/json'}))
   a.href = url
-  a.download = 'usb-diagnostics-' + selected.id + '.json'
+  const suffix = selected.plugin ? '-' + selected.plugin.replace(/[^a-zA-Z0-9_-]/g,'_').slice(0,64) : ''
+  a.download = 'usb-diagnostics-' + selected.id + suffix + '.json'
   a.click()
   setTimeout(() => URL.revokeObjectURL(url), 5000)
 }
@@ -320,6 +384,8 @@ el('clear').onclick = () => {
   groups = []
   selected = matches = undefined
   el('session').replaceChildren()
+  el('plugin').replaceChildren()
+  el('plugin-status').replaceChildren()
   el('rows').replaceChildren()
   el('metrics').replaceChildren()
   el('history').replaceChildren()

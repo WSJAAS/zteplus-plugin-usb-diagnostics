@@ -45,6 +45,8 @@ async function serve(route) {
   return route.fulfill({path:file,headers:{'Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'"}})
 }
 const at = '2026-01-02T03:00:00Z'
+const demo = {id:'demo',name:'社区演示',version:'2.0.0',origin:'market'}
+const local = {id:'other-demo',name:'本地工具',version:'1.0.0',origin:'local'}
 const snap = (phase,cpu,n) => ({session:'focus',diagnostic:{phase, time:at, cpu_percent:cpu,
   mem_available_bytes:128*1024**2, dns:{errors_today:n}, ethernet:[{interface:'eth0',rx_errors:n, tx_dropped:0}]}})
 const archive = {format:'zteplus-usb-diagnostics-v1', segments:[[
@@ -53,10 +55,14 @@ const archive = {format:'zteplus-usb-diagnostics-v1', segments:[[
   {session:'focus',event:{wall_time:at,kind:'ota.confirm',result:'success'}},
   {session:'focus',event:{wall_time:at,kind:'clock.adjust',result:'failed'}},
   {session:'focus',source:'host/init',message:'<img src=x onerror=alert(1)>',count:2,first:at},
-  {session:'focus',source:'demo',message:'upstream timeout',count:3,first:at},
+  {session:'focus',plugin:demo,source:'demo',message:'upstream timeout',count:3,first:at},
+  {session:'focus',plugin:demo,event:{kind:'plugin.update',result:'failed',wall_time:at},message:'file is incomplete'},
+  {session:'focus',plugin:local,source:'other-demo',message:'another message',count:1,first:at},
   snap('stop',78,8)
 ]]}
+archive.segments[0][1].diagnostic.plugins = [{...demo,state:'failed',rss_bytes:0,last_error:'failed to start'}, {...local,state:'running',rss_bytes:4194304}]
 archive.segments[0][1].diagnostic.before = Array.from({length:90},(_,i)=>({
+  plugins:[{...demo,state:'running',rss_bytes:(i+3)*1024**2},{...local,state:'stopped',rss_bytes:0}],
   time:new Date(Date.parse(at)-(90-i)*2000).toISOString(),
   cpu_percent:i===78 ? 97 : 5+Math.round(11*Math.abs(Math.sin(i/6))),
   mem_available_bytes:(198-i)*1024**2, plugins_running:2, plugin_memory_mb:5+Math.trunc(i/9),
@@ -143,6 +149,23 @@ async function main(){
     const [download] = await Promise.all([page.waitForEvent('download'), button('导出所选测试').click()])
     const exported = JSON.parse(fs.readFileSync(await download.path(),'utf8'))
     assert.deepEqual(exported.segments.flat(),archive.segments.flat().slice(1))
+    await page.getByLabel('按插件筛选').selectOption('demo')
+    await text('file is incomplete')
+    await text('upstream timeout')
+    await page.getByText(/事前回看.*90/).first().click()
+    await page.locator('#history tbody tr').first().waitFor()
+    assert.match(await page.locator('#history tbody').innerText(), /运行中.*3 MiB/)
+    assert.doesNotMatch(await page.locator('#rows').innerText(),/another message|dns.switch/)
+    const [filtered] = await Promise.all([page.waitForEvent('download'),button('导出所选插件').click()])
+    const exportedPlugin=fs.readFileSync(await filtered.path(),'utf8')
+    assert.match(exportedPlugin,/社区演示/)
+    assert.doesNotMatch(exportedPlugin,/other-demo|本地工具|another message|dns.switch/)
+    await screen('plugin-selected')
+    await button('清空页面中的日志').click()
+    await page.locator('input[type=file]').setInputFiles({name:'selected.json',mimeType:'application/json',buffer:Buffer.from(exportedPlugin)})
+    await text('file is incomplete')
+    assert.equal(await page.getByLabel('按插件筛选').inputValue(),'demo')
+    assert(await page.locator('#metrics').isHidden())
     assert.equal(writes.length,2)
     status.test_options = options
     await page.reload()
@@ -160,6 +183,7 @@ async function main(){
     await text('设置已保存。')
     assert.deepEqual(writes[2],{volume_id:'demo', settings:{interval_seconds:5,duration_minutes:15,on_boot:false,on_incident:true}})
     assert(!status.test)
+    assert.equal(await page.getByLabel('插件日志',{exact:true}).isVisible(),false)
     await screen('timing')
     await button('开始测试').click()
     await text('记录中')
@@ -177,13 +201,25 @@ async function main(){
     await button('停止测试').click()
     await text('未开启')
     assert.equal(writes.length,6)
+    options.include_plugins=false
+    await page.reload()
+    await text('未开启')
+    const include = page.getByLabel('插件日志',{exact:true})
+    assert.equal(await include.isChecked(),false)
+    await include.check()
+    await button('保存设置').click()
+    await text('设置已保存。')
+    assert.equal(writes[6].settings.include_plugins,true)
+    assert.equal(writes[6].enabled,undefined)
+    assert.equal(status.plugin_logs,false)
+    await screen('privacy')
     supported=false
     await page.reload()
     await text('仅本地分析')
     assert(await button('开始测试').isDisabled())
     await page.locator('input[type=file]').setInputFiles({name:'demo.json', mimeType:'application/json',buffer:Buffer.from(JSON.stringify(archive))})
     await text('upstream timeout')
-    assert.equal(writes.length,6)
+    assert.equal(writes.length,7)
     assert.equal(reads,1)
     assert.deepEqual(errors,[])
     console.log('PASS: manual capture, recovery, warnings, safe rendering, selected export, local fallback, narrow dark layout')

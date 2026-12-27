@@ -43,7 +43,9 @@ export function sessions(archive) {
 }
 
 export function exportSession(group) {
-  return { format, segments: group.segments }
+  const out = { format, segments: group.segments }
+  if (group.plugin) out.plugin = group.plugin
+  return out
 }
 
 const usable = n => Number.isFinite(n) && n >= 0
@@ -117,4 +119,58 @@ export function summarizeOperations(group) {
     else clock = label
   }
   return [update, clock].filter(Boolean)
+}
+
+// Older log lines have a source ID only. Never infer ownership of an
+// anonymous system event from the plugins that happen to be installed now.
+export function owner(row) {
+  if (row.diagnostic) return null
+  if (row.event) return row.event.kind.startsWith('plugin.') && !row.source ? row.plugin : null
+  if (row.source.startsWith('host/') || (row.plugin && row.plugin.id !== row.source)) return null
+  return row.plugin || {id:row.source}
+}
+
+export function pluginKey(p) {
+  if (typeof p?.id === 'string' && p.id) return p.id
+  return typeof p?.name === 'string' && p.name ? '@' + p.name : ''
+}
+
+const entries = list => Array.isArray(list) ? list : []
+
+export function pluginChoices(group) {
+  const plugins = new Map()
+  function add(p) {
+    const key = pluginKey(p)
+    if (key && (p.name || !plugins.has(key))) plugins.set(key,p)
+  }
+  for (const row of group.rows) {
+    add(owner(row))
+    for (const point of entries(row.diagnostic?.before)) entries(point.plugins).forEach(add)
+    entries(row.diagnostic?.plugins).forEach(add)
+  }
+  return [...plugins.values()]
+}
+
+export function selectPlugin(group, id) {
+  if (!id) return group
+  const match = p => pluginKey(p) === id
+  const segments = []
+  for (const part of group.segments) {
+    const selected = []
+    for (const row of part) {
+      const s = row.diagnostic
+      if (!s) {
+        if (match(owner(row))) selected.push(row)
+        continue
+      }
+      const plugins = entries(s.plugins).filter(match)
+      const before = entries(s.before).map(p => ({time:p.time,plugins:entries(p.plugins).filter(match)}))
+        .filter(p => p.plugins.length)
+      if (plugins.length || before.length) {
+        selected.push({session:row.session,diagnostic:{phase:s.phase,time:s.time,sample_time:s.sample_time,plugins,before}})
+      }
+    }
+    if (selected.length) segments.push(selected)
+  }
+  return {id:group.id,plugin:id,segments,rows:segments.flat()}
 }

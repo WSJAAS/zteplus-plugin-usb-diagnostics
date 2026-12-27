@@ -39,12 +39,14 @@
       <div class="row wrap switches">
         <label class="row"><input id="boot" type="checkbox" class="toggle">随路由器启动</label>
         <label class="row"><input id="incident" type="checkbox" class="toggle">重大事件自动记录</label>
+        <label class="row" id="include-row" hidden><input id="include" type="checkbox" class="toggle" aria-describedby="include-note">插件日志</label>
         <button type="button" class="btn" id="apply" disabled>保存设置</button>
       </div>
+      <p class="muted" id="include-note" hidden>记录本地和社区插件的操作、输出、错误和逐插件资源，不记录社区搜索或浏览。关闭后保留匿名故障原因和系统统计，已写内容不会删除。</p>
       <p class="muted">重大事件包括严重健康告警、WAN 断线、DNS 持续故障、插件异常退出或隔离、USB 异常断开。支持事前回看的宿主还会记录主程序更新和实际校时结果。</p>
     </div>
     <div id="notes" class="stack tight">
-      <p><b>说明</b><span>记录系统事件、主程序和插件输出，采样 CPU、内存、网络与 DNS 错误统计。不采集 DNS 查询明细。</span></p>
+      <p><b>说明</b><span>记录系统事件和主程序输出，采样 CPU、内存、网络与 DNS 错误统计。插件详情取决于宿主和日志开关。不采集 DNS 查询明细。</span></p>
       <p id="note"><b>注意</b><span>关闭页面仍会记录。间隔越短，写盘越频繁。拔盘前先在「USB 存储」安全弹出，再到原厂管理页弹出。</span></p>
       <p class="hint amber" id="privacy"><b>警告</b><span>USB 日志以明文保存。即使已过滤常见凭据，仍可能含隐私。请限制共享权限，分享前检查整个文件。</span></p>
     </div>
@@ -68,11 +70,13 @@
     <div id="report" class="stack" hidden>
       <div class="row wrap">
         <select id="session" aria-label="选择测试"></select>
+        <select id="plugin" aria-label="按插件筛选" hidden></select>
         <button type="button" class="btn" id="save" aria-describedby="privacy scope">导出所选测试</button>
         <button type="button" class="btn ghost" id="clear" aria-label="清空页面中的日志">清空视图</button>
       </div>
       <p class="muted" id="scope"></p>
       <p class="hint blue" id="outcomes" hidden></p>
+      <div id="plugin-status" class="stack tight" hidden></div>
       <div id="history" class="stack tight" hidden></div>
       <div class="metrics" id="metrics"></div>
       <p id="coverage" class="muted"></p>
@@ -80,6 +84,7 @@
         <select id="type" aria-label="日志类别">
           <option value="">全部记录</option>
           <option value="event">系统事件</option>
+          <option value="operation">插件操作</option>
           <option value="host">主程序与启动</option>
           <option value="plugin">插件输出</option>
           <option value="sample">采样快照</option>
