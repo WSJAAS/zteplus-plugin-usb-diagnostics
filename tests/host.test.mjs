@@ -85,3 +85,31 @@ test('reading the archive does not mix up a newly bound volume with the one on s
   replacement = true
   await assert.rejects(readArchive(usb, request), /原盘/)
 })
+
+const presets = {intervals:[5,10,15,30,60], durations:[5,15,30,60], interval_seconds:15, duration_minutes:60, on_boot:false, on_incident:false}
+const timing = {interval_seconds:5, duration_minutes:15, on_boot:false, on_incident:true}
+
+test('saving a timing preset changes the same test without stopping or starting it', async () => {
+  const { saveSettings, toggleCapture } = await import('../plugin/web/host.js')
+  const writes = []
+  let current = {...active, test_options:presets}
+  const request = async (url, opts) => {
+    if (url.endsWith('/auth/state')) return Response.json({authenticated:true, csrf_token:'mock'})
+    if (opts.method === 'PUT') {
+      assert.equal(url, '/api/v1/rpkg/usb/diagnostics')
+      assert.equal(opts.headers['X-CSRF-Token'],'mock')
+      writes.push(JSON.parse(opts.body))
+    }
+    return Response.json(current)
+  }
+  await saveSettings(current, timing, request)
+  assert.deepEqual(writes[0], {volume_id:'one',session:'active',settings:timing})
+  current = {...usb, test_options:presets}
+  await saveSettings(current, timing, request)
+  assert.deepEqual(writes[1], {volume_id:'one',settings:timing})
+  await toggleCapture(current, request, timing)
+  assert.deepEqual(writes[2], {volume_id:'one',enabled:true,settings:timing})
+  await assert.rejects(saveSettings({...current,test:active.test}, timing, request), /状态已变化/)
+  await assert.rejects(saveSettings(usb, timing, request), /不支持|变化/)
+  assert.equal(writes.length,3)
+})

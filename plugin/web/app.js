@@ -1,5 +1,5 @@
 import { sessions, analyze, exportSession, hasMonitor, maxBytes } from './archive.js'
-import { state, supportsCapture, toggleCapture, readStatus, readArchive } from './host.js'
+import { state, supportsCapture, toggleCapture, saveSettings, readStatus, readArchive } from './host.js'
 
 const el = id => document.getElementById(id)
 const node = (tag, text, cls = '') => {
@@ -23,6 +23,42 @@ function setMessage(id, text) {
   el(id).hidden = !text
 }
 
+const reasons = { boot:'系统启动', health:'严重健康告警', cpu_high:'CPU 持续过高', memory_low:'可用内存过低',
+  plugin_low_space:'插件空间不足', wan_down:'WAN 断线', dns_down:'DNS 监听异常', dns_failed:'DNS 持续失败',
+  plugin_exit:'插件异常退出', plugin_quarantine:'插件被隔离', usb_detached:'USB 异常断开' }
+const causeNames = items => Array.isArray(items) ? items.map(e => reasons[e?.code] || '其他事件').join('、') : ''
+
+let formKey
+function changes() {
+  if (el('timing').hidden) return
+  const draft = { interval_seconds:+el('interval').value, duration_minutes:+el('duration').value,
+    on_boot:el('boot').checked, on_incident:el('incident').checked }
+  if (Object.keys(draft).some(k => draft[k] !== usb.test_options[k])) return draft
+}
+
+function drawSettings() {
+  const p = usb?.test_options
+  el('timing').hidden = !p || !usb.bound_volume_id
+  if (el('timing').hidden) return
+  // Regular status polls must not reset an unfinished selection.
+  const key = JSON.stringify([usb.bound_volume_id,usb.test?.session,p])
+  if (key !== formKey) {
+    el('interval').replaceChildren(...p.intervals.map(n => new Option(n + ' 秒', n)))
+    el('duration').replaceChildren(...p.durations.map(n => new Option(n + ' 分钟', n)))
+    el('interval').value = p.interval_seconds
+    el('duration').value = p.duration_minutes
+    el('boot').checked = p.on_boot
+    el('incident').checked = p.on_incident
+    formKey = key
+  }
+  for (const option of el('duration').options) {
+    option.disabled = +option.value * 60 <= (usb.test?.elapsed_seconds || 0)
+  }
+  for (const id of ['interval','duration','boot','incident']) el(id).disabled = busy
+  el('apply').disabled = busy || !changes()
+}
+el('timing').onchange = drawSettings
+
 function drawStatus(problem) {
   const offline = supported === false
   const view = usb && state(usb)
@@ -33,9 +69,16 @@ function drawStatus(problem) {
   el('disk').textContent = offline ? '宿主未提供 USB 排障接口' : disk ?
     [disk.fs_type, disk.mount_point].filter(Boolean).join(' · ') : 'USB 扩展存储'
   el('capacity').textContent = disk ? '可用 ' + units(disk.free_bytes, 1024 ** 3, ' GiB') : ''
-  el('progress').textContent = test ? '已采样 ' + test.samples + ' 次 · 最近写入 ' + time(test.last_write) +
-    ' · ' + time(test.until) + ' 自动停止' : offline ? '可以导入已有 JSON，分析和导出不需要采集接口。' :
-    '手动开启，普通归档开关不变。停止后已写入的记录保留。'
+  drawSettings()
+  const prefs = usb?.test_options
+  const timing = '每 ' + (prefs?.interval_seconds || 15) + ' 秒 · ' + (prefs?.duration_minutes || 60) + ' 分钟'
+  el('progress').textContent = test ? timing + ' · 已采样 ' + test.samples + ' 次' +
+    (test.samples ? ' · 最近写入 ' + time(test.last_write) : '') + ' · ' + time(test.until) + ' 自动停止' :
+    offline ? '可以导入已有 JSON，分析和导出不需要采集接口。' :
+    timing + (prefs ? ' · 普通归档开关不变' : ' · 当前宿主采用固定档位')
+  const causes = causeNames(test?.causes)
+  const pending = causeNames(usb?.pending_triggers)
+  setMessage('reason', pending ? '等待写入 · ' + pending : causes ? '触发原因 · ' + causes : '')
   setMessage('issue', problem || view?.warning || '')
   el('toggle').textContent = test ? '停止测试' : '开始测试'
   el('toggle').className = test ? 'btn danger' : 'btn primary'
@@ -92,8 +135,12 @@ async function run(action) {
   }
 }
 
+el('apply').onclick = () => run(async () => {
+  usb = await saveSettings(usb, changes(), request)
+  return usb.test ? '设置已生效，本次测试从原开始时间计时。' : '设置已保存。'
+})
 el('toggle').onclick = () => run(async () => {
-  usb = await toggleCapture(usb, request)
+  usb = await toggleCapture(usb, request, changes())
   return usb.test ? '已开始测试，首份记录已写入 USB。' : '已停止测试。点「读取 USB 日志」查看最新记录。'
 })
 el('read').onclick = () => run(async () => {
@@ -115,7 +162,7 @@ document.addEventListener('visibilitychange', refresh)
 refresh()
 
 let groups = [], selected, matches, shown
-const phases = { start:'开始测试', sample:'定时采样', resumed:'恢复写入', stop:'手动停止',
+const phases = { start:'开始测试', sample:'定时采样', incident:'重大事件', resumed:'恢复写入', stop:'手动停止',
   expired:'自动停止', eject:'安全弹出', shutdown:'服务退出' }
 
 function stamp(row) {
@@ -177,7 +224,8 @@ function line(row) {
     const info = document.createElement('details')
     const summary = hasMonitor(s) ? 'CPU ' + units(s.cpu_percent, 1, '%') + ' · 下行 ' +
       units(s.rx_bps, 1e6, ' Mbps') + ' · 上行 ' + units(s.tx_bps, 1e6, ' Mbps') : '监控数据不足，展开查看原始记录'
-    info.append(node('summary', summary))
+    const causes = causeNames(s.causes)
+    info.append(node('summary', causes ? causes + ' · ' + summary : summary))
     info.ontoggle = () => {
       if (info.open && !info.querySelector('pre')) info.append(node('pre', JSON.stringify(s, null, 2)))
     }

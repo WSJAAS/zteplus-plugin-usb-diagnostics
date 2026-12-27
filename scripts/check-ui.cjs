@@ -11,6 +11,7 @@ const usb = '/api/v1/rpkg/usb'
 const capture = usb + '/diagnostics'
 const disk = { mount_point:'/mnt/usb', fs_type:'ntfs3', volume_id:'demo', free_bytes: 8 * 1024 ** 3 }
 const status = { bound_volume_id:'demo', active_volume:disk, events:false, plugin_logs:false }
+const options = { intervals:[5,10,15,30,60], durations:[5,15,30,60], interval_seconds:15, duration_minutes:60, on_boot:false, on_incident:false }
 const writes = []
 const errors = []
 let supported = true
@@ -30,7 +31,8 @@ async function serve(route) {
       if (request.headers()['x-csrf-token'] !== 'mock') return route.fulfill({status:403})
       const value = request.postDataJSON()
       writes.push(value)
-      status.test = value.enabled ? {session:'focus',samples:4,started:'2026-01-02T03:00:00Z',
+      if (value.settings) Object.assign(status.test_options,value.settings)
+      if (value.enabled !== undefined) status.test = value.enabled ? {session:'focus',samples:4,started:'2026-01-02T03:00:00Z',
         until:'2026-01-02T04:00:00Z',last_write:'2026-01-02T03:00:45Z'} : undefined
       return json(status)
     }
@@ -85,6 +87,7 @@ async function main(){
     await text('未开启')
     for (const label of ['说明','注意','警告']) await text(label)
     assert.equal(writes.length,0)
+    assert.equal(await page.getByLabel('采样间隔').isVisible(), false)
     assert.equal(reads,0)
     await screen('idle')
     await button('开始测试').click()
@@ -125,13 +128,46 @@ async function main(){
     const exported = JSON.parse(fs.readFileSync(await download.path(),'utf8'))
     assert.deepEqual(exported.segments.flat(),archive.segments.flat().slice(1))
     assert.equal(writes.length,2)
+    status.test_options = options
+    await page.reload()
+    await text('未开启')
+    const interval = page.getByLabel('采样间隔')
+    const duration = page.getByLabel('总时长')
+    assert.equal(await interval.inputValue(),'15')
+    assert.equal(await duration.inputValue(),'60')
+    await interval.selectOption('5')
+    await duration.selectOption('15')
+    await page.getByLabel('重大事件自动记录').check()
+    await page.waitForTimeout(2300)
+    assert.equal(await interval.inputValue(),'5')
+    await button('保存设置').click()
+    await text('设置已保存。')
+    assert.deepEqual(writes[2],{volume_id:'demo', settings:{interval_seconds:5,duration_minutes:15,on_boot:false,on_incident:true}})
+    assert(!status.test)
+    await screen('timing')
+    await button('开始测试').click()
+    await text('记录中')
+    await interval.selectOption('30')
+    await button('保存设置').click()
+    await text('设置已生效，本次测试从原开始时间计时。')
+    assert.equal(writes[4].session,'focus')
+    assert.equal(writes[4].settings.interval_seconds,30)
+    assert.equal(writes[4].enabled,undefined)
+    status.test.trigger='incident'
+    status.test.causes=[{code:'wan_down', time:at}]
+    status.test.elapsed_seconds=302
+    await page.getByText(/触发原因.*WAN 断线/).waitFor()
+    assert(await duration.locator('option[value="5"]').evaluate(option => option.matches(':disabled')))
+    await button('停止测试').click()
+    await text('未开启')
+    assert.equal(writes.length,6)
     supported=false
     await page.reload()
     await text('仅本地分析')
     assert(await button('开始测试').isDisabled())
     await page.locator('input[type=file]').setInputFiles({name:'demo.json', mimeType:'application/json',buffer:Buffer.from(JSON.stringify(archive))})
     await text('upstream timeout')
-    assert.equal(writes.length,2)
+    assert.equal(writes.length,6)
     assert.equal(reads,1)
     assert.deepEqual(errors,[])
     console.log('PASS: manual capture, recovery, warnings, safe rendering, selected export, local fallback, narrow dark layout')

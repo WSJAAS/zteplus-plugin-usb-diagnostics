@@ -54,18 +54,34 @@ export function readStatus(request = fetch) {
   return json(request, usbPath)
 }
 
-export async function toggleCapture(displayed, request = fetch) {
+export function toggleCapture(displayed, request = fetch, settings) {
+  return update(displayed, {enabled: !displayed.test, settings: displayed.test ? undefined : settings}, request)
+}
+
+export function saveSettings(displayed, settings, request = fetch) {
+  return update(displayed, {settings}, request)
+}
+
+async function update(displayed, change, request) {
   const auth = await json(request, '/api/v1/auth/state')
   if (!auth.authenticated || !auth.csrf_token) throw new Error('请重新登录主面板。')
   const current = await readStatus(request)
-  if (!state(current).canToggle || current.bound_volume_id !== displayed.bound_volume_id ||
+  if (!current.bound_volume_id || (change.enabled !== undefined && !state(current).canToggle) ||
+      current.bound_volume_id !== displayed.bound_volume_id ||
       !!current.test !== !!displayed.test || current.test?.session !== displayed.test?.session) {
     throw new Error('USB 或测试状态已变化，请确认当前状态后再操作。')
   }
+  if (change.settings) {
+    if (!current.test_options || !displayed.test_options) throw new Error('当前宿主不支持调整采样设置。')
+    if (Object.keys(change.settings).some(k => current.test_options[k] !== displayed.test_options[k])) {
+      throw new Error('采样设置已变化，请核对后再保存。')
+    }
+  }
+  const session = current.test_options ? current.test?.session : undefined
   return json(request, capturePath, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': auth.csrf_token },
-    body: JSON.stringify({ volume_id: current.bound_volume_id, enabled: !displayed.test }),
+    body: JSON.stringify({volume_id: current.bound_volume_id, session, ...change}),
   })
 }
 

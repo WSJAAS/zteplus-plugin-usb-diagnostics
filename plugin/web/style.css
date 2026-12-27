@@ -8,6 +8,11 @@ body { max-width: 1020px }
 #status.green::before { content:""; height:7px; width:7px; border-radius:50%; background:currentColor; margin-right:3px }
 #volume { background:var(--field) }
 #progress { font-variant-numeric:tabular-nums }
+.presets { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+.switches label { cursor:pointer; color:var(--text); min-height:32px }
+.switches { gap:8px 20px }
+#apply { margin-left:auto }
+#timing { padding-bottom:12px; border-bottom:1px solid var(--line) }
 #notes p { display:grid; grid-template-columns:2.3em 1fr; gap:8px; font-size:13px; line-height:1.65 }
 #notes p:not(.hint) { color:var(--soft) }
 #notes p:not(.hint) b { color:var(--text) }
@@ -34,6 +39,8 @@ body { max-width: 1020px }
 #rows .problem { font-weight:550 }
 #more { align-self:center }
 @media (max-width:640px) {
+  #apply { margin:0; width:100% }
+  .switches label { width:100%; justify-content:space-between; flex-direction:row-reverse }
   .card { padding:14px }
   .btn { min-height:41px }
   .actions .btn { flex:1 1 auto; padding:7px 10px }
